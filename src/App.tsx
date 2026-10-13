@@ -1,0 +1,676 @@
+import { useRef, useState } from "react";
+
+import {
+  createTrip,
+  sendMessage,
+  sendVoice,
+  type SupportedLanguage,
+} from "./services/api";
+
+import type {
+  PlanningResult,
+  Trip,
+} from "./services/api";
+
+import "./App.css";
+type View = "home" | "itinerary" | "details";
+type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  audioUrl?: string;
+};
+
+const initialMessage: ChatMessage = {
+  id: "welcome",
+  role: "assistant",
+  text: "Hi! I'm Wanderwise, your AI travel planner. 🌍\n\nTell me where you'd like to go, how long you'll be there, and what kind of experience you're looking for. I'll help you plan the perfect trip!",
+};
+
+const dayImages = [
+  "https://images.unsplash.com/photo-1512343879784-a960bf40e7f2?auto=format&fit=crop&w=500&q=80",
+  "https://images.unsplash.com/photo-1602216056096-3b40cc0c9944?auto=format&fit=crop&w=500&q=80",
+  "https://images.unsplash.com/photo-1562649846-9b7f7f6f4e1e?auto=format&fit=crop&w=500&q=80",
+  "https://images.unsplash.com/photo-1609766418204-94aae0ecf6d3?auto=format&fit=crop&w=500&q=80",
+  "https://images.unsplash.com/photo-1510414842594-a61c69b5ae57?auto=format&fit=crop&w=500&q=80",
+];
+
+function getTripId(trip: Trip): string {
+  return String((trip as Trip & { id?: string | number; trip_id?: string | number }).id
+    ?? (trip as Trip & { trip_id?: string | number }).trip_id
+    ?? "");
+}
+
+function App() {
+  const [view, setView] = useState<View>("home");
+  const [trip, setTrip] = useState<Trip | null>(null);
+  const [result, setResult] = useState<PlanningResult | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([initialMessage]);
+  const [draft, setDraft] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [recording, setRecording] = useState(false);
+  const [responseLanguage, setResponseLanguage] = useState<SupportedLanguage>("en");
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
+  const itinerary = result?.itinerary;
+  const days = itinerary?.days ?? [];
+  const completed = result?.status === "completed";
+
+
+  async function handleSend(textOverride?: string) {
+    const text = (textOverride ?? draft).trim();
+
+    if (!text || loading) return;
+
+    setError("");
+    setDraft("");
+
+    setMessages((previous) => [
+      ...previous,
+      {
+        id: crypto.randomUUID(),
+        role: "user",
+        text,
+      },
+    ]);
+
+    setLoading(true);
+
+    try {
+      let activeTrip = trip;
+
+      if (!activeTrip) {
+        const newTrip = await createTrip({
+          title: "New Trip",
+          origin: "Not specified",
+          destination: "Not specified",
+          duration_days: 1,
+          description: text,
+        });
+
+        activeTrip = newTrip;
+        setTrip(newTrip);
+      }
+
+      const tripId = getTripId(activeTrip);
+
+      const response = await sendMessage(
+        tripId,
+        text,
+        responseLanguage,
+      );
+
+      setResult(response);
+
+      const answer =
+        response.response_message ||
+        (response.status === "completed"
+          ? "Your itinerary is ready! Open the Itinerary tab to explore your trip."
+          : "Let's refine your travel plans. Tell me a little more.");
+
+      setMessages((previous) => [
+        ...previous,
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text: answer,
+        },
+      ]);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Something went wrong. Please check your connection and try again.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  
+  async function handleVoiceSend(audioBlob: Blob) {
+    if (loading) return;
+
+    setError("");
+    setLoading(true);
+
+    try {
+      let activeTrip = trip;
+
+      if (!activeTrip) {
+        const newTrip = await createTrip({
+          title: "New Trip",
+          origin: "Not specified",
+          destination: "Not specified",
+          duration_days: 1,
+          description: "Voice trip request",
+        });
+
+        activeTrip = newTrip;
+        setTrip(newTrip);
+      }
+
+      const tripId = getTripId(activeTrip);
+
+      if (!tripId) {
+        throw new Error("Could not identify the trip. Please start a new trip.");
+      }
+
+      const response = await sendVoice(
+        tripId,
+        audioBlob,
+        responseLanguage,
+      );
+
+      const planningResult = response.planning_result;
+      setResult(planningResult);
+
+      const answer =
+        planningResult.response_message ||
+        (planningResult.status === "completed"
+          ? "Your itinerary is ready! Open the Itinerary tab to explore your trip."
+          : "Let's refine your travel plans. Tell me a little more.");
+
+      let audioUrl: string | undefined;
+
+      if (response.audio?.data) {
+        const binary = atob(response.audio.data);
+        const bytes = new Uint8Array(binary.length);
+
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+
+        const audio = new Blob([bytes], {
+          type: response.audio.content_type || "audio/wav",
+        });
+
+        audioUrl = URL.createObjectURL(audio);
+      }
+
+      setMessages((previous) => [
+        ...previous,
+        {
+          id: crypto.randomUUID(),
+          role: "user",
+          text: response.transcript || "Voice message",
+        },
+        {
+          id: crypto.randomUUID(),
+          role: "assistant",
+          text: answer,
+          audioUrl,
+        },
+      ]);
+
+      // Try automatic playback; the audio controls provide a fallback.
+      if (audioUrl) {
+        const player = new Audio(audioUrl);
+
+        try {
+          await player.play();
+        } catch {
+          // The audio controls in the chat remain available.
+        }
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "We couldn't process your voice message. Please try again.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+
+  function startNewTrip() {
+    setTrip(null);
+    setResult(null);
+    setMessages([initialMessage]);
+    setDraft("");
+    setError("");
+    setView("home");
+  }
+
+
+
+  async function startVoiceInput() {
+    setError("");
+
+    // Clicking the microphone again stops recording and submits the audio.
+    if (mediaRecorderRef.current?.state === "recording") {
+      mediaRecorderRef.current.stop();
+      return;
+    }
+
+    if (loading) return;
+
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      setError(
+        "Audio recording isn't supported in this browser. Try the latest Chrome or type your message instead.",
+      );
+      return;
+    }
+
+    let stream: MediaStream | undefined;
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+      });
+
+      const supportedTypes = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+      ];
+
+      const mimeType = supportedTypes.find((type) =>
+        MediaRecorder.isTypeSupported(type),
+      );
+
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      audioChunksRef.current = [];
+
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onerror = () => {
+        stream?.getTracks().forEach((track) => track.stop());
+        mediaRecorderRef.current = null;
+        setRecording(false);
+        setError("Recording failed. Please try again.");
+      };
+
+      recorder.onstop = () => {
+        stream?.getTracks().forEach((track) => track.stop());
+        mediaRecorderRef.current = null;
+        setRecording(false);
+
+        const audioBlob = new Blob(audioChunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
+
+        const debugAudioUrl = URL.createObjectURL(audioBlob);
+        console.log("Test recording URL:", debugAudioUrl);
+
+        audioChunksRef.current = [];
+
+        if (!audioBlob.size) {
+          setError("No audio was captured. Please try speaking again.");
+          return;
+        }
+        
+        console.log("Audio MIME type:", audioBlob.type);
+        console.log("Audio size:", audioBlob.size, "bytes");
+        console.log("Audio chunks:", audioChunksRef.current.length);
+
+        void handleVoiceSend(audioBlob);
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      setRecording(true);
+    } catch (err) {
+      stream?.getTracks().forEach((track) => track.stop());
+      mediaRecorderRef.current = null;
+      setRecording(false);
+
+      if (err instanceof DOMException && err.name === "NotAllowedError") {
+        setError(
+          "Microphone access was denied. Allow microphone access in your browser settings and try again.",
+        );
+      } else {
+        setError(
+          "The microphone couldn't start. Check your microphone connection and try again.",
+        );
+      }
+    }
+  }
+
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <button className="brand" onClick={() => setView("home")} aria-label="Wanderwise home">
+          <span className="brand-mark"><span>✦</span></span>
+          <span className="brand-copy">
+            <strong>Wanderwise</strong>
+            <small>Plan Smarter. Travel Better.</small>
+          </span>
+        </button>
+
+        <div className="assistant-pill">
+          <span className="sparkle">✦</span>
+          <span>Your AI travel assistant</span>
+          <span className="online-dot" />
+        </div>
+
+        <div className="topbar-actions">
+          <button className="new-trip-button" onClick={startNewTrip}>
+            <span>＋</span> New Trip
+          </button>
+          <button className="profile-button" aria-label="Profile">♙</button>
+        </div>
+      </header>
+
+      <div className="dashboard">
+        <aside className="sidebar">
+          <nav className="side-nav" aria-label="Main navigation">
+            <button
+              className={`nav-item ${view === "home" ? "active" : ""}`}
+              onClick={() => setView("home")}
+            >
+              <span className="nav-icon">⌂</span> Home
+            </button>
+            <button
+              className={`nav-item ${view === "itinerary" ? "active" : ""}`}
+              onClick={() => setView("itinerary")}
+            >
+              <span className="nav-icon">▤</span> My Trips
+            </button>
+            <button
+              className={`nav-item ${view === "details" ? "active" : ""}`}
+              onClick={() => setView("details")}
+            >
+              <span className="nav-icon">⚙</span> Trip Details
+            </button>
+          </nav>
+
+          <div className="sidebar-promo">
+            <div className="promo-icon">⌁</div>
+            <p>Better travel plans, smarter conversations.</p>
+            <div className="mountain-art" aria-hidden="true">
+              <span className="mountain-back" />
+              <span className="mountain-front" />
+              <span className="tree-line">♠ ♠ ♠ ♠ ♠</span>
+            </div>
+            <button onClick={() => setView("home")} aria-label="Start planning">→</button>
+          </div>
+
+          <div className="sidebar-footer">
+            <span className="online-dot" /> Your travel companion
+          </div>
+        </aside>
+
+        <main className="main-workspace">
+          {view === "home" && (
+            <>
+              {/* <section className="hero-banner" style={{ backgroundImage: `linear-gradient(90deg, rgba(8, 54, 49, .91), rgba(8, 54, 49, .45) 58%, rgba(8, 54, 49, .05)), url("${heroImage}")` }}>
+                <div className="hero-copy">
+                  <span className="eyebrow">DISCOVER. PLAN. EXPLORE.</span>
+                  <h1>Where would you<br />like to go today?</h1>
+                  <p>Tell us about your dream destination, dates, budget and preferences. We'll create a personalized itinerary just for you.</p>
+                </div>
+                <span className="hero-caption">Your next adventure starts here</span>
+              </section> */}
+
+              <section className="chat-panel">
+                <div className="chat-header">
+                  <div className="chat-heading-icon">✧</div>
+                  <div>
+                    <h2>Your Travel Planner</h2>
+                    <span className="status-line"><span className="online-dot" /> AI assistant online</span>
+                  </div>
+                  <span className={`trip-status ${completed ? "complete" : ""}`}>
+                    <span>{completed ? "✓" : "◉"}</span>
+                    {completed ? "Trip completed" : trip ? "Trip in progress" : "Ready to plan"}
+                  </span>
+                </div>
+
+                <div className="chat-messages" aria-live="polite">
+                  {messages.map((message) => (
+                    <div key={message.id} className={`message-row ${message.role}`}>
+                      {message.role === "assistant" && <div className="message-avatar">✦</div>}
+                      <div className="message-stack">
+                        <div className="message-bubble">
+                          {message.text.split("\n").map((line, index) => (
+                            <span key={`${message.id}-${index}`}>
+                              {line || "\u00a0"}
+                              {index < message.text.split("\n").length - 1 && <br />}
+                            </span>
+                          ))}
+                        </div>
+                        {message.audioUrl && (
+                          <audio
+                            className="voice-reply-audio"
+                            controls
+                            preload="metadata"
+                            src={message.audioUrl}
+                          />
+                        )}
+                        <span className="message-time">
+                          {message.role === "assistant" ? "Wanderwise" : "You"}
+                        </span>
+                      </div>
+                      {message.role === "user" && <div className="user-avatar">♙</div>}
+                    </div>
+                  ))}
+
+                  {loading && (
+                    <div className="message-row assistant">
+                      <div className="message-avatar">✦</div>
+                      <div className="message-bubble typing-indicator">
+                        <span /><span /><span /> Planning your next adventure…
+                      </div>
+                    </div>
+                  )}
+                  <div />
+                </div>
+
+                {error && <div className="error-banner" role="alert">{error}</div>}
+
+                <form className="composer" onSubmit={(event) => { event.preventDefault(); void handleSend(); }}>
+                  <span className="composer-attachment-mark" aria-hidden="true">⌁</span>
+                  <select
+                    value={responseLanguage}
+                    onChange={(event) =>
+                      setResponseLanguage(
+                        event.target.value as SupportedLanguage,
+                      )
+                    }
+                    aria-label="Voice recognition and response language"
+                    title="Choose the language for voice recognition and responses"
+                  >
+                    <option value="en">English</option>
+                    <option value="hi">हिन्दी (Hindi)</option>
+                    <option value="mr">मराठी (Marathi)</option>
+                  </select>
+                  <textarea
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault();
+                        void handleSend();
+                      }
+                    }}
+                    placeholder="Tell me about your dream trip…"
+                    aria-label="Your travel request"
+                    rows={1}
+                  />
+                  <button
+                    type="button"
+                    className={`mic-button ${recording ? "recording" : ""}`}
+                    onClick={startVoiceInput}
+                    aria-label={recording ? "Listening" : "Use voice input"}
+                    title={recording ? "Listening…" : "Speak your request"}
+                  >
+                    {recording ? "●" : "♩"}
+                  </button>
+                  <button className="send-button" type="submit" disabled={loading || !draft.trim()} aria-label="Send message">
+                    ➤
+                  </button>
+                </form>
+                <div className="composer-caption">✳ You can also speak your request</div>
+              </section>
+            </>
+          )}
+
+          {view === "itinerary" && (
+            <section className="page-panel">
+              <div className="page-heading">
+                <div>
+                  <span className="eyebrow dark">YOUR JOURNEY, BEAUTIFULLY PLANNED</span>
+                  <h1>{itinerary ? "Your Travel Itinerary" : "Your next adventure"}</h1>
+                  <p>{itinerary ? "Every day, thoughtfully planned around you." : "Your personalized itinerary will appear here once your trip is planned."}</p>
+                </div>
+                {itinerary && <span className="trip-status complete">✓ {completed ? "Completed" : "Itinerary ready"}</span>}
+              </div>
+
+              {days.length > 0 ? (
+                <div className="itinerary-list">
+                  {days.map((day, index) => (
+                    <article className="day-card" key={`${day.day}-${day.date ?? index}`}>
+                      <div className="day-number">{String(day.day ?? index + 1).padStart(2, "0")}</div>
+                      <div className="day-content">
+                        <div className="day-heading">
+                          <div>
+                            <span className="day-kicker">DAY {day.day ?? index + 1}</span>
+                            <h2>{day.activities?.[0]?.location || `Day ${day.day ?? index + 1} adventure`}</h2>
+                            {day.date && <p>{day.date}</p>}
+                          </div>
+                          <span className="activity-count">{day.activities?.length ?? 0} activities</span>
+                        </div>
+                        <div className="day-body">
+                          <img
+                            src={dayImages[index % dayImages.length]}
+                            alt={`Travel scenery for day ${day.day ?? index + 1}`}
+                            className="day-image"
+                            loading="lazy"
+                          />
+                          <div className="activity-list">
+                            {(day.activities ?? []).map((activity, activityIndex) => (
+                              <div className="activity-item" key={`${activity.time}-${activity.title}-${activityIndex}`}>
+                                <span className="activity-symbol">{activityIndex === 0 ? "◷" : "⌖"}</span>
+                                <div>
+                                  <strong>{activity.title}</strong>
+                                  {activity.time && <span className="activity-time">{activity.time}</span>}
+                                  {activity.description && <p>{activity.description}</p>}
+                                  {activity.location && <span className="activity-location">⌖ {activity.location}</span>}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="empty-state">
+                  <div className="empty-icon">✧</div>
+                  <h2>Your itinerary starts with a conversation</h2>
+                  <p>Tell Wanderwise where you want to go. Once the details are ready, your day-by-day plan will be organized here.</p>
+                  <button className="primary-button" onClick={() => setView("home")}>Start planning <span>→</span></button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {view === "details" && (
+            <section className="page-panel">
+              <div className="page-heading">
+                <div>
+                  <span className="eyebrow dark">MADE FOR YOUR KIND OF TRAVEL</span>
+                  <h1>Trip Details</h1>
+                  <p>Your travel preferences and planning progress.</p>
+                </div>
+              </div>
+
+              {result?.trip_details ? (
+                <div className="details-grid">
+                  {Object.entries(result.trip_details as Record<string, unknown>)
+                    .filter(([, value]) => value !== null && value !== undefined && value !== "")
+                    .map(([key, value]) => (
+                      <article className="detail-card" key={key}>
+                        <span>{key.replace(/_/g, " ")}</span>
+                        <strong>{Array.isArray(value) ? value.join(", ") : typeof value === "object" ? JSON.stringify(value) : String(value)}</strong>
+                      </article>
+                    ))}
+                </div>
+              ) : (
+                <div className="empty-state">
+                  <div className="empty-icon">⌖</div>
+                  <h2>Let's get to know your trip</h2>
+                  <p>Destination, dates, budget and preferences will appear here as your plan takes shape.</p>
+                  <button className="primary-button" onClick={() => setView("home")}>Continue in chat <span>→</span></button>
+                </div>
+              )}
+            </section>
+          )}
+        </main>
+
+        <aside className="itinerary-sidebar">
+          <div className="preview-tabs">
+            <button className={view === "itinerary" ? "selected" : ""} onClick={() => setView("itinerary")}>
+              <span>▦</span> Itinerary
+            </button>
+            <button className={view === "details" ? "selected" : ""} onClick={() => setView("details")}>
+              <span>♧</span> Trip Details
+            </button>
+          </div>
+
+          <div className="preview-heading">
+            <div>
+              <h2>{itinerary ? "Your Travel Itinerary" : "Your journey awaits"}</h2>
+              <p>{itinerary ? `${days.length}-day journey, designed around your preferences.` : "Your personalized trip plan will appear here."}</p>
+            </div>
+            {itinerary && <span className={`mini-status ${completed ? "done" : ""}`}>{completed ? "✓ Ready" : "In progress"}</span>}
+          </div>
+
+          {days.length > 0 ? (
+            <div className="preview-days">
+              {days.map((day, index) => (
+                <button className="preview-day" key={`preview-${day.day}-${index}`} onClick={() => setView("itinerary")}>
+                  <span className="preview-day-number">{String(day.day ?? index + 1).padStart(2, "0")}</span>
+                  <div className="preview-day-content">
+                    <strong>{day.activities?.[0]?.location || `Day ${day.day ?? index + 1}`}</strong>
+                    <span className="preview-date">{day.date || `${day.activities?.length ?? 0} planned activities`}</span>
+                    <div className="preview-activity">
+                      <img src={dayImages[index % dayImages.length]} alt="" loading="lazy" />
+                      <div>
+                        {(day.activities ?? []).slice(0, 2).map((activity, activityIndex) => (
+                          <span key={`${activity.title}-${activityIndex}`}>⌖ {activity.title}</span>
+                        ))}
+                        {(day.activities?.length ?? 0) > 2 && <em>+{day.activities!.length - 2} more activities</em>}
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="preview-empty">
+              <div className="preview-empty-art">✧</div>
+              <h3>A little planning goes a long way</h3>
+              <p>Start a conversation to turn your travel ideas into a day-by-day itinerary.</p>
+              <button onClick={() => setView("home")}>Plan a trip →</button>
+            </div>
+          )}
+
+          <div className="preview-footer">
+            <span className="footer-brand-mark">✦</span>
+            <div>
+              <strong>Ready for your next adventure?</strong>
+              <span>Let's plan something wonderful.</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+
+export default App;
