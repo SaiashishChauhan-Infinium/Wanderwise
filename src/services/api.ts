@@ -4,12 +4,14 @@ const API_BASE_URL =
 export type SupportedLanguage = "en" | "hi" | "mr";
 
 export type CreateTripRequest = {
-  title: string;
-  origin: string;
-  destination: string;
-  duration_days: number;
-  description: string;
+  title?: string | null;
+  origin?: string | null;
+  destination?: string | null;
+  duration_days?: number | null;
+  description?: string | null;
 };
+
+export type UpdateTripRequest = Partial<CreateTripRequest>;
 
 export type Trip = CreateTripRequest & {
   id: string;
@@ -55,10 +57,16 @@ export type VoiceResponse = {
   };
 };
 
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
+  const token =
+    typeof sessionStorage !== "undefined"
+      ? sessionStorage.getItem("wanderwise_access_token")
+      : null;
+
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     headers: {
@@ -67,6 +75,7 @@ async function request<T>(
         : options.body
           ? { "Content-Type": "application/json" }
           : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...options.headers,
     },
   });
@@ -79,6 +88,72 @@ async function request<T>(
   return response.json() as Promise<T>;
 }
 
+
+export type AuthTokenResponse = {
+  access_token: string;
+  token_type: string;
+};
+
+export async function login(
+  email: string,
+  password: string,
+): Promise<AuthTokenResponse> {
+  const formData = new URLSearchParams();
+  formData.set("username", email.trim());
+  formData.set("password", password);
+
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/auth/login`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: formData.toString(),
+    },
+  );
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(
+      body?.detail || `Login failed: HTTP ${response.status}`,
+    );
+  }
+
+  return response.json() as Promise<AuthTokenResponse>;
+}
+
+
+
+export async function register(
+  email: string,
+  password: string,
+): Promise<{ id: string; email: string; is_active: boolean }> {
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/auth/register`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        email: email.trim(),
+        password,
+      }),
+    },
+  );
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(
+      body?.detail || `Registration failed: HTTP ${response.status}`,
+    );
+  }
+
+  return response.json();
+}
+
+
 export function createTrip(
   data: CreateTripRequest,
 ): Promise<Trip> {
@@ -86,6 +161,43 @@ export function createTrip(
     method: "POST",
     body: JSON.stringify(data),
   });
+}
+
+export function updateTrip(
+  tripId: string,
+  data: UpdateTripRequest,
+): Promise<Trip> {
+  return request<Trip>(
+    `/api/v1/trips/${encodeURIComponent(tripId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    },
+  );
+}
+
+export async function deleteTrip(tripId: string): Promise<void> {
+  const token =
+    typeof sessionStorage !== "undefined"
+      ? sessionStorage.getItem("wanderwise_access_token")
+      : null;
+
+  const response = await fetch(
+    `${API_BASE_URL}/api/v1/trips/${encodeURIComponent(tripId)}`,
+    {
+      method: "DELETE",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    },
+  );
+
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(`Could not delete trip: HTTP ${response.status}: ${detail}`);
+  }
+}
+
+export function getTrips(): Promise<Trip[]> {
+  return request<Trip[]>("/api/v1/trips/");
 }
 
 export function sendMessage(
@@ -115,15 +227,38 @@ export function getMessages(
   );
 }
 
+export type SavedItineraryItem = {
+  id: string;
+  trip_id: string;
+  day_number: number;
+  date: string | null;
+  time: string | null;
+  title: string;
+  description: string;
+  location: string | null;
+  created_at: string;
+  updated_at: string;
+};
 
-
-
+export function getItinerary(
+  tripId: string,
+): Promise<SavedItineraryItem[]> {
+  return request<SavedItineraryItem[]>(
+    `/api/v1/trips/${encodeURIComponent(tripId)}/itinerary`,
+  );
+}
 
 export async function sendVoice(
   tripId: string,
   audio: Blob,
   language: SupportedLanguage,
 ): Promise<VoiceResponse> {
+  const token = sessionStorage.getItem("wanderwise_access_token");
+
+  if (!token) {
+    throw new Error("Not authenticated. Please sign in again.");
+  }
+
   const formData = new FormData();
 
   const mimeType = audio.type || "audio/webm";
@@ -133,9 +268,12 @@ export async function sendVoice(
   formData.append("language", language);
 
   const response = await fetch(
-    `${API_BASE_URL}/api/v1/trips/${tripId}/voice`,
+    `${API_BASE_URL}/api/v1/trips/${encodeURIComponent(tripId)}/voice`,
     {
       method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
       body: formData,
     },
   );
@@ -149,5 +287,3 @@ export async function sendVoice(
 
   return response.json() as Promise<VoiceResponse>;
 }
-
-

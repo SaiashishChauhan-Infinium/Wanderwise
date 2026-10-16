@@ -1,9 +1,15 @@
 import { useRef, useState } from "react";
+import { login, register } from "./services/api";
 
 import {
   createTrip,
+  getTrips,
+  getMessages,
   sendMessage,
   sendVoice,
+  getItinerary,
+  updateTrip,
+  deleteTrip,
   type SupportedLanguage,
 } from "./services/api";
 
@@ -42,8 +48,20 @@ function getTripId(trip: Trip): string {
 }
 
 function App() {
+  const [accessToken, setAccessToken] = useState(
+    () => sessionStorage.getItem("wanderwise_access_token"),
+  );
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [authNotice, setAuthNotice] = useState("");
+
   const [view, setView] = useState<View>("home");
   const [trip, setTrip] = useState<Trip | null>(null);
+  const [savedTrips, setSavedTrips] = useState<Trip[]>([]);
+  const [tripsLoading, setTripsLoading] = useState(false);
   const [result, setResult] = useState<PlanningResult | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([initialMessage]);
   const [draft, setDraft] = useState("");
@@ -54,10 +72,276 @@ function App() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
+  const [editTitle, setEditTitle] = useState("");
+  const [editOrigin, setEditOrigin] = useState("");
+  const [editDestination, setEditDestination] = useState("");
+  const [editDuration, setEditDuration] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [detailsSaving, setDetailsSaving] = useState(false);
+  const [deletingTripId, setDeletingTripId] = useState<string | null>(null);
+
+
+  async function handleAuthSubmit(
+    event: React.FormEvent<HTMLFormElement>,
+  ) {
+    event.preventDefault();
+    setAuthLoading(true);
+    setAuthError("");
+    setAuthNotice("");
+
+    try {
+      if (authMode === "register") {
+        await register(authEmail, authPassword);
+        setAuthMode("login");
+        setAuthPassword("");
+        setAuthNotice("Account created. Please log in.");
+        return;
+      }
+
+      const response = await login(authEmail, authPassword);
+      sessionStorage.setItem(
+        "wanderwise_access_token",
+        response.access_token,
+      );
+      setAccessToken(response.access_token);
+      setAuthPassword("");
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : "Authentication failed.",
+      );
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  function handleLogout() {
+    sessionStorage.removeItem("wanderwise_access_token");
+    setAccessToken(null);
+    setAuthPassword("");
+    setAuthError("");
+    setAuthNotice("");
+    setTrip(null);
+    setSavedTrips([]);
+    setResult(null);
+    setMessages([initialMessage]);
+    setDraft("");
+    setView("home");
+  }
+  function loadTripIntoForm(selectedTrip: Trip) {
+    setEditTitle(selectedTrip.title ?? "");
+    setEditOrigin(selectedTrip.origin ?? "");
+    setEditDestination(selectedTrip.destination ?? "");
+    setEditDuration(
+      selectedTrip.duration_days == null
+        ? ""
+        : String(selectedTrip.duration_days),
+    );
+    setEditDescription(selectedTrip.description ?? "");
+  }
+
+  
+  if (!accessToken) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card">
+          <div className="auth-brand">Wanderwise</div>
+          <p className="auth-eyebrow">YOUR NEXT ADVENTURE STARTS HERE</p>
+
+          <h1>
+            {authMode === "login" ? "Welcome back" : "Create your account"}
+          </h1>
+          <p className="auth-description">
+            {authMode === "login"
+              ? "Sign in to continue planning your journeys."
+              : "Create an account to save and revisit your trips."}
+          </p>
+
+          <form onSubmit={handleAuthSubmit} className="auth-form">
+            <label htmlFor="auth-email">Email</label>
+            <input
+              id="auth-email"
+              type="email"
+              autoComplete="email"
+              value={authEmail}
+              onChange={(event) => setAuthEmail(event.target.value)}
+              placeholder="you@example.com"
+              required
+            />
+
+            <label htmlFor="auth-password">Password</label>
+            <input
+              id="auth-password"
+              type="password"
+              autoComplete={
+                authMode === "login" ? "current-password" : "new-password"
+              }
+              minLength={authMode === "register" ? 12 : 1}
+              value={authPassword}
+              onChange={(event) => setAuthPassword(event.target.value)}
+              placeholder={
+                authMode === "register"
+                  ? "At least 12 characters"
+                  : "Enter your password"
+              }
+              required
+            />
+
+            {authError && <p className="auth-error">{authError}</p>}
+            {authNotice && <p className="auth-notice">{authNotice}</p>}
+
+            <button
+              type="submit"
+              className="primary-button auth-submit"
+              disabled={authLoading}
+            >
+              {authLoading
+                ? "Please wait..."
+                : authMode === "login"
+                  ? "Sign in"
+                  : "Create account"}
+            </button>
+          </form>
+
+          <p className="auth-switch">
+            {authMode === "login"
+              ? "Don't have an account?"
+              : "Already have an account?"}{" "}
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode(authMode === "login" ? "register" : "login");
+                setAuthError("");
+                setAuthNotice("");
+              }}
+            >
+              {authMode === "login" ? "Register" : "Sign in"}
+            </button>
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+
   const itinerary = result?.itinerary;
   const days = itinerary?.days ?? [];
   const completed = result?.status === "completed";
 
+  async function loadSavedTrips() {
+    setTripsLoading(true);
+    setError("");
+
+    try {
+      const trips = await getTrips();
+      setSavedTrips(trips);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load your saved trips.",
+      );
+    } finally {
+      setTripsLoading(false);
+    }
+  }
+
+  
+  async function openSavedTrip(savedTrip: Trip) {
+    const tripId = getTripId(savedTrip);
+    if (!tripId || loading) return;
+
+    setLoading(true);
+    setError("");
+
+    try {
+      const [savedMessages, savedItems] = await Promise.all([
+        getMessages(tripId),
+        getItinerary(tripId),
+      ]);
+
+      const restoredMessages: ChatMessage[] = savedMessages.map(
+        (message, index) => {
+          const item = message as {
+            id?: string;
+            role?: string;
+            content?: string;
+          };
+
+          return {
+            id: item.id ?? `${tripId}-message-${index}`,
+            role: item.role === "user" ? "user" : "assistant",
+            text: item.content ?? "",
+          };
+        },
+      );
+
+      const groupedDays = new Map<number, {
+        day: number;
+        date: string | null;
+        activities: {
+          time: string | null;
+          title: string;
+          description: string;
+          location: string | null;
+        }[];
+      }>();
+
+      for (const item of savedItems) {
+        if (!groupedDays.has(item.day_number)) {
+          groupedDays.set(item.day_number, {
+            day: item.day_number,
+            date: item.date,
+            activities: [],
+          });
+        }
+
+        groupedDays.get(item.day_number)!.activities.push({
+          time: item.time,
+          title: item.title,
+          description: item.description,
+          location: item.location,
+        });
+      }
+
+      setTrip(savedTrip);
+      loadTripIntoForm(savedTrip);
+      setMessages(
+        restoredMessages.length > 0
+          ? restoredMessages
+          : [initialMessage],
+      );
+      setResult(
+        savedItems.length > 0
+          ? {
+              status: "completed",
+              response_message: "Your saved itinerary is ready.",
+              questions: [],
+              trip_details: {
+                origin: savedTrip.origin,
+                destination: savedTrip.destination,
+                duration_days: savedTrip.duration_days,
+                description: savedTrip.description,
+              },
+              itinerary: {
+                days: Array.from(groupedDays.values()).sort(
+                  (a, b) => a.day - b.day,
+                ),
+              },
+            }
+          : null,
+      );
+      setDraft("");
+      setView("home");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to open this saved trip.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function handleSend(textOverride?: string) {
     const text = (textOverride ?? draft).trim();
@@ -82,16 +366,10 @@ function App() {
       let activeTrip = trip;
 
       if (!activeTrip) {
-        const newTrip = await createTrip({
-          title: "New Trip",
-          origin: "Not specified",
-          destination: "Not specified",
-          duration_days: 1,
-          description: text,
-        });
-
+        const newTrip = await createTrip({});
         activeTrip = newTrip;
         setTrip(newTrip);
+        loadTripIntoForm(newTrip);
       }
 
       const tripId = getTripId(activeTrip);
@@ -140,16 +418,10 @@ function App() {
       let activeTrip = trip;
 
       if (!activeTrip) {
-        const newTrip = await createTrip({
-          title: "New Trip",
-          origin: "Not specified",
-          destination: "Not specified",
-          duration_days: 1,
-          description: "Voice trip request",
-        });
-
+        const newTrip = await createTrip({});
         activeTrip = newTrip;
         setTrip(newTrip);
+        loadTripIntoForm(newTrip);
       }
 
       const tripId = getTripId(activeTrip);
@@ -223,6 +495,104 @@ function App() {
       );
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleSaveTripDetails(
+    event: React.FormEvent<HTMLFormElement>,
+  ) {
+    event.preventDefault();
+
+    if (!trip) {
+      setError("Start or open a trip before editing its details.");
+      return;
+    }
+
+    const duration = editDuration.trim() ? Number(editDuration) : null;
+
+    if (
+      duration !== null &&
+      (!Number.isInteger(duration) || duration <= 0)
+    ) {
+      setError("Duration must be a positive whole number.");
+      return;
+    }
+
+    setDetailsSaving(true);
+    setError("");
+
+    try {
+      const updated = await updateTrip(getTripId(trip), {
+        title: editTitle.trim() || null,
+        origin: editOrigin.trim() || null,
+        destination: editDestination.trim() || null,
+        duration_days: duration,
+        description: editDescription.trim() || null,
+      });
+
+      setTrip(updated);
+      setSavedTrips((previous) =>
+        previous.map((item) =>
+          getTripId(item) === getTripId(updated) ? updated : item,
+        ),
+      );
+
+      setResult((previous) =>
+        previous
+          ? {
+              ...previous,
+              trip_details: {
+                ...previous.trip_details,
+                origin: updated.origin,
+                destination: updated.destination,
+                duration_days: updated.duration_days,
+                description: updated.description,
+              },
+            }
+          : previous,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Unable to save trip details.",
+      );
+    } finally {
+      setDetailsSaving(false);
+    }
+  }
+
+  async function handleDeleteTrip(savedTrip: Trip) {
+    const tripId = getTripId(savedTrip);
+    if (!tripId || deletingTripId) return;
+
+    const confirmed = window.confirm(
+      `Delete "${savedTrip.title || savedTrip.destination || "this trip"}"? Its saved conversation and itinerary will also be deleted.`,
+    );
+
+    if (!confirmed) return;
+
+    setDeletingTripId(tripId);
+    setError("");
+
+    try {
+      await deleteTrip(tripId);
+
+      setSavedTrips((previous) =>
+        previous.filter((item) => getTripId(item) !== tripId),
+      );
+
+      if (trip && getTripId(trip) === tripId) {
+        setTrip(null);
+        setResult(null);
+        setMessages([initialMessage]);
+        setDraft("");
+        setView("home");
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Unable to delete this trip.",
+      );
+    } finally {
+      setDeletingTripId(null);
     }
   }
 
@@ -375,7 +745,10 @@ function App() {
             </button>
             <button
               className={`nav-item ${view === "itinerary" ? "active" : ""}`}
-              onClick={() => setView("itinerary")}
+              onClick={() => {
+                setView("itinerary");
+                void loadSavedTrips();
+              }}
             >
               <span className="nav-icon">▤</span> My Trips
             </button>
@@ -384,6 +757,12 @@ function App() {
               onClick={() => setView("details")}
             >
               <span className="nav-icon">⚙</span> Trip Details
+            </button>
+            <button
+              className="nav-item"
+              onClick={handleLogout}
+            >
+              <span className="nav-icon">↪</span> Log out
             </button>
           </nav>
 
@@ -520,6 +899,50 @@ function App() {
           {view === "itinerary" && (
             <section className="page-panel">
               <div className="page-heading">
+              {tripsLoading && <p>Loading your saved trips...</p>}
+
+              {!tripsLoading && savedTrips.length > 0 && (
+                <div className="saved-trips-list">
+                  <h2>Your saved trips</h2>
+                  {savedTrips.map((savedTrip) => (
+                    <article
+                      key={getTripId(savedTrip)}
+                      className="detail-card"
+                    >
+                      <strong>
+                        {savedTrip.title || savedTrip.destination || "Trip in progress"}
+                      </strong>
+                      <p>
+                        {savedTrip.origin || "Origin not set"} →{" "}
+                        {savedTrip.destination || "Destination not set"}
+                      </p>
+                      {savedTrip.duration_days && (
+                        <p>{savedTrip.duration_days} days</p>
+                      )}
+
+                      <div className="trip-card-actions">
+                        <button
+                          type="button"
+                          className="primary-button"
+                          disabled={loading || deletingTripId !== null}
+                          onClick={() => void openSavedTrip(savedTrip)}
+                        >
+                          Open trip →
+                        </button>
+
+                        <button
+                          type="button"
+                          className="danger-button"
+                          disabled={loading || deletingTripId !== null}
+                          onClick={() => void handleDeleteTrip(savedTrip)}
+                        >
+                          {deletingTripId === getTripId(savedTrip) ? "Deleting..." : "Delete"}
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
                 <div>
                   <span className="eyebrow dark">YOUR JOURNEY, BEAUTIFULLY PLANNED</span>
                   <h1>{itinerary ? "Your Travel Itinerary" : "Your next adventure"}</h1>
@@ -584,27 +1007,83 @@ function App() {
                 <div>
                   <span className="eyebrow dark">MADE FOR YOUR KIND OF TRAVEL</span>
                   <h1>Trip Details</h1>
-                  <p>Your travel preferences and planning progress.</p>
+                  <p>Edit the details saved for this trip.</p>
                 </div>
               </div>
 
-              {result?.trip_details ? (
-                <div className="details-grid">
-                  {Object.entries(result.trip_details as Record<string, unknown>)
-                    .filter(([, value]) => value !== null && value !== undefined && value !== "")
-                    .map(([key, value]) => (
-                      <article className="detail-card" key={key}>
-                        <span>{key.replace(/_/g, " ")}</span>
-                        <strong>{Array.isArray(value) ? value.join(", ") : typeof value === "object" ? JSON.stringify(value) : String(value)}</strong>
-                      </article>
-                    ))}
-                </div>
+              {trip ? (
+                <form className="trip-details-form" onSubmit={handleSaveTripDetails}>
+                  <label>
+                    Trip title
+                    <input
+                      value={editTitle}
+                      onChange={(event) => setEditTitle(event.target.value)}
+                      maxLength={255}
+                    />
+                  </label>
+
+                  <label>
+                    Origin
+                    <input
+                      value={editOrigin}
+                      onChange={(event) => setEditOrigin(event.target.value)}
+                      maxLength={255}
+                      placeholder="Starting city"
+                    />
+                  </label>
+
+                  <label>
+                    Destination
+                    <input
+                      value={editDestination}
+                      onChange={(event) => setEditDestination(event.target.value)}
+                      maxLength={255}
+                      placeholder="Where you want to go"
+                    />
+                  </label>
+
+                  <label>
+                    Duration (days)
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={editDuration}
+                      onChange={(event) => setEditDuration(event.target.value)}
+                      placeholder="Number of days"
+                    />
+                  </label>
+
+                  <label className="full-width-field">
+                    Description and preferences
+                    <textarea
+                      value={editDescription}
+                      onChange={(event) => setEditDescription(event.target.value)}
+                      rows={4}
+                      placeholder="Trip notes and preferences"
+                    />
+                  </label>
+
+                  {error && <p className="error-banner" role="alert">{error}</p>}
+
+                  <button
+                    className="primary-button"
+                    type="submit"
+                    disabled={detailsSaving || loading}
+                  >
+                    {detailsSaving ? "Saving..." : "Save changes"}
+                  </button>
+                </form>
               ) : (
                 <div className="empty-state">
-                  <div className="empty-icon">⌖</div>
-                  <h2>Let's get to know your trip</h2>
-                  <p>Destination, dates, budget and preferences will appear here as your plan takes shape.</p>
-                  <button className="primary-button" onClick={() => setView("home")}>Continue in chat <span>→</span></button>
+                  <h2>No trip selected</h2>
+                  <p>Start a conversation or open a saved trip to edit its details.</p>
+                  <button
+                    className="primary-button"
+                    onClick={() => setView("home")}
+                  >
+                    Continue in chat →
+                  </button>
                 </div>
               )}
             </section>
