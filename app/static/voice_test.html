@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>AI Travel Assistant - Voice Test</title>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 40px auto;
+            padding: 20px;
+        }
+
+        h1 {
+            margin-bottom: 10px;
+        }
+
+        #status {
+            margin: 20px 0;
+            padding: 12px;
+            background: #f3f3f3;
+            border-radius: 8px;
+        }
+
+        #conversation {
+            border: 1px solid #ddd;
+            border-radius: 10px;
+            padding: 20px;
+            min-height: 250px;
+            margin-bottom: 20px;
+        }
+
+        .message {
+            margin-bottom: 15px;
+        }
+
+        .user {
+            font-weight: bold;
+        }
+
+        .assistant {
+            font-weight: bold;
+        }
+        .itinerary {
+            margin-top: 25px;
+            padding: 20px;
+            border: 1px solid #ddd;
+            border-radius: 10px;
+        }
+
+        .itinerary h2 {
+            margin-top: 0;
+        }
+
+        .itinerary-day {
+            margin-top: 20px;
+            padding: 15px;
+            border: 1px solid #eee;
+            border-radius: 8px;
+        }
+
+        .itinerary-day h3 {
+            margin-top: 0;
+        }
+
+        .activity {
+            margin-top: 15px;
+            padding: 12px;
+            background: #f8f8f8;
+            border-radius: 8px;
+        }
+
+        .activity h4 {
+            margin-top: 0;
+            margin-bottom: 8px;
+        }
+
+        .activity p {
+            margin: 5px 0;
+        }
+
+        button {
+            padding: 12px 20px;
+            font-size: 16px;
+            cursor: pointer;
+            border-radius: 8px;
+            border: none;
+        }
+
+        #recordButton {
+            background: #222;
+            color: white;
+        }
+
+        #recordButton.recording {
+            background: #c62828;
+        }
+
+        #tripId {
+            width: 100%;
+            padding: 10px;
+            margin-bottom: 15px;
+            box-sizing: border-box;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h1>AI Travel Assistant</h1>
+
+    <p>
+        Enter an existing Trip ID, then use the microphone to talk to the AI.
+    </p>
+
+    <input
+        id="tripId"
+        type="text"
+        placeholder="Enter Trip ID"
+    >
+
+    <div id="status">
+        Ready.
+    </div>
+
+    <div id="conversation"></div>
+
+    <button id="recordButton">
+        🎤 Start Speaking
+    </button>
+
+    <script>
+        const tripIdInput = document.getElementById("tripId");
+        const recordButton = document.getElementById("recordButton");
+        const statusElement = document.getElementById("status");
+        const conversationElement = document.getElementById("conversation");
+
+        let mediaRecorder = null;
+        let audioChunks = [];
+        let stream = null;
+
+        function setStatus(message) {
+            statusElement.textContent = message;
+        }
+
+        function addMessage(role, text) {
+            const messageElement = document.createElement("div");
+
+            messageElement.className = "message";
+
+            const labelElement = document.createElement("span");
+
+            labelElement.className = role;
+
+            if (role === "user") {
+                labelElement.textContent = "You: ";
+            } else {
+                labelElement.textContent = "AI: ";
+            }
+
+            const textElement = document.createElement("span");
+
+            textElement.textContent = text;
+
+            messageElement.appendChild(labelElement);
+            messageElement.appendChild(textElement);
+
+            conversationElement.appendChild(messageElement);
+        }
+
+        async function startRecording() {
+            const tripId = tripIdInput.value.trim();
+
+            if (!tripId) {
+                alert("Please enter a Trip ID first.");
+                return;
+            }
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                alert("Your browser does not support microphone access.");
+                return;
+            }
+
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    audio: true
+                });
+
+                audioChunks = [];
+
+                mediaRecorder = new MediaRecorder(stream);
+
+                mediaRecorder.addEventListener("dataavailable", event => {
+                    if (event.data.size > 0) {
+                        audioChunks.push(event.data);
+                    }
+                });
+
+                mediaRecorder.addEventListener("stop", sendAudio);
+
+                mediaRecorder.start();
+
+                recordButton.textContent = "⏹ Stop Speaking";
+                recordButton.classList.add("recording");
+
+                setStatus("Listening... Speak now.");
+
+            } catch (error) {
+                console.error(error);
+
+                setStatus(
+                    "Could not access the microphone."
+                );
+            }
+        }
+
+        function stopRecording() {
+            if (!mediaRecorder) {
+                return;
+            }
+
+            mediaRecorder.stop();
+
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+
+            recordButton.textContent = "🎤 Start Speaking";
+            recordButton.classList.remove("recording");
+
+            setStatus("Processing your speech...");
+        }
+
+        function displayItinerary(itinerary) {
+            if (!itinerary || !itinerary.days) {
+                return;
+            }
+
+            const itineraryContainer =
+                document.createElement("div");
+
+            itineraryContainer.className =
+                "itinerary";
+
+            const heading =
+                document.createElement("h2");
+
+            heading.textContent =
+                "🗺️ Your Itinerary";
+
+            itineraryContainer.appendChild(heading);
+
+            itinerary.days.forEach(day => {
+                const dayContainer =
+                    document.createElement("div");
+
+                dayContainer.className =
+                    "itinerary-day";
+
+                const dayHeading =
+                    document.createElement("h3");
+
+                if (day.date) {
+                    dayHeading.textContent =
+                        `Day ${day.day} — ${day.date}`;
+                } else {
+                    dayHeading.textContent =
+                        `Day ${day.day}`;
+                }
+
+                dayContainer.appendChild(dayHeading);
+
+                day.activities.forEach(activity => {
+                    const activityContainer =
+                        document.createElement("div");
+
+                    activityContainer.className =
+                        "activity";
+
+                    const title =
+                        document.createElement("h4");
+
+                    title.textContent =
+                        activity.title;
+
+                    activityContainer.appendChild(title);
+
+                    if (activity.time) {
+                        const time =
+                            document.createElement("p");
+
+                        time.textContent =
+                            `🕐 ${activity.time}`;
+
+                        activityContainer.appendChild(time);
+                    }
+
+                    if (activity.location) {
+                        const location =
+                            document.createElement("p");
+
+                        location.textContent =
+                            `📍 ${activity.location}`;
+
+                        activityContainer.appendChild(location);
+                    }
+
+                    const description =
+                        document.createElement("p");
+
+                    description.textContent =
+                        activity.description;
+
+                    activityContainer.appendChild(
+                        description
+                    );
+
+                    dayContainer.appendChild(
+                        activityContainer
+                    );
+                });
+
+                itineraryContainer.appendChild(
+                    dayContainer
+                );
+            });
+
+            conversationElement.appendChild(
+                itineraryContainer
+            );
+        }
+
+        async function sendAudio() {
+            const tripId = tripIdInput.value.trim();
+
+            const audioBlob = new Blob(
+                audioChunks,
+                {
+                    type: "audio/webm"
+                }
+            );
+
+            const formData = new FormData();
+
+            formData.append(
+                "file",
+                audioBlob,
+                "voice.webm"
+            );
+
+            try {
+                const response = await fetch(
+                    `/api/v1/trips/${tripId}/voice`,
+                    {
+                        method: "POST",
+                        body: formData
+                    }
+                );
+
+                const data = await response.json();
+                
+                // --------------------------------------------------
+                // Play AI voice response
+                // --------------------------------------------------
+
+                if (data.audio && data.audio.data) {
+
+                    const audioBytes = Uint8Array.from(
+                        atob(data.audio.data),
+                        character => character.charCodeAt(0)
+                    );
+
+                    const audioBlob = new Blob(
+                        [audioBytes],
+                        {
+                            type: data.audio.content_type || "audio/wav"
+                        }
+                    );
+
+                    const audioUrl = URL.createObjectURL(
+                        audioBlob
+                    );
+
+                    const audio = new Audio(
+                        audioUrl
+                    );
+
+                    audio.play().catch(
+                        error => {
+                            console.error(
+                                "Could not play AI voice:",
+                                error
+                            );
+                        }
+                    );
+
+                    audio.addEventListener(
+                        "ended",
+                        () => {
+                            URL.revokeObjectURL(audioUrl);
+                        }
+                    );
+                }
+
+                if (!response.ok) {
+                    throw new Error(
+                        data.detail || "Voice request failed."
+                    );
+                }
+
+                // Show what the user actually said.
+                addMessage(
+                    "user",
+                    data.transcript
+                );
+
+                const planningResult = data.planning_result;
+
+                // --------------------------------------------------
+                // CASE 1: AI needs more information
+                // --------------------------------------------------
+
+                if (planningResult.status === "needs_clarification") {
+                    addMessage(
+                        "assistant",
+                        planningResult.response_message
+                    );
+
+                    const language = data.detected_language || "unknown";
+
+                    const mixedLanguage = data.is_mixed_language
+                        ? " · Mixed language"
+                        : "";
+
+                    setStatus(
+                        `Ready. Detected language: ${language}${mixedLanguage}`
+                    );
+
+                    return;
+                }
+
+                if (planningResult.status === "completed") {
+                    addMessage(
+                        "assistant",
+                        planningResult.response_message
+                    );
+
+                    displayItinerary(planningResult.itinerary);
+
+                    setStatus(
+                        `Ready. Detected language: ${data.detected_language || "unknown"}`
+                    );
+
+                    return;
+                }
+
+                setStatus("Ready.");
+
+            } catch (error) {
+                console.error(error);
+
+                setStatus(
+                    "Error: " + error.message
+                );
+            }
+        }
+
+        recordButton.addEventListener(
+            "click",
+            () => {
+                if (
+                    mediaRecorder &&
+                    mediaRecorder.state === "recording"
+                ) {
+                    stopRecording();
+                } else {
+                    startRecording();
+                }
+            }
+        );
+    </script>
+
+</body>
+</html>
