@@ -27,6 +27,35 @@ type ChatMessage = {
   audioUrl?: string;
 };
 
+type ActivityAction = {
+  label: string;
+  url: string;
+};
+
+type SavedItineraryActivity = {
+  time: string | null;
+  title: string;
+  description: string;
+  location: string | null;
+  actions?: ActivityAction[];
+};
+
+
+export type SavedItineraryItem = {
+  id: string;
+  trip_id: string;
+  day_number: number;
+  date: string | null;
+  time: string | null;
+  title: string;
+  description: string;
+  location: string | null;
+  actions?: ActivityAction[];
+  created_at: string;
+  updated_at: string;
+};
+
+
 const initialMessage: ChatMessage = {
   id: "welcome",
   role: "assistant",
@@ -80,6 +109,15 @@ function App() {
   const [detailsSaving, setDetailsSaving] = useState(false);
   const [deletingTripId, setDeletingTripId] = useState<string | null>(null);
 
+  const [editStartDate, setEditStartDate] = useState("");
+  const [editEndDate, setEditEndDate] = useState("");
+  const [editDateFlexibility, setEditDateFlexibility] = useState("");
+  const [editBudgetAmount, setEditBudgetAmount] = useState("");
+  const [editBudgetCurrency, setEditBudgetCurrency] = useState("INR");
+  const [editTravelersCount, setEditTravelersCount] = useState("");
+  const [editTransportPreference, setEditTransportPreference] = useState("");
+  const [editAccommodationPreference, setEditAccommodationPreference] = useState("");
+  const [editPreferences, setEditPreferences] = useState("");
 
   async function handleAuthSubmit(
     event: React.FormEvent<HTMLFormElement>,
@@ -127,6 +165,7 @@ function App() {
     setDraft("");
     setView("home");
   }
+
   function loadTripIntoForm(selectedTrip: Trip) {
     setEditTitle(selectedTrip.title ?? "");
     setEditOrigin(selectedTrip.origin ?? "");
@@ -137,6 +176,26 @@ function App() {
         : String(selectedTrip.duration_days),
     );
     setEditDescription(selectedTrip.description ?? "");
+
+    setEditStartDate(selectedTrip.start_date ?? "");
+    setEditEndDate(selectedTrip.end_date ?? "");
+    setEditDateFlexibility(selectedTrip.date_flexibility ?? "");
+    setEditBudgetAmount(
+      selectedTrip.budget_amount == null
+        ? ""
+        : String(selectedTrip.budget_amount),
+    );
+    setEditBudgetCurrency(selectedTrip.budget_currency ?? "INR");
+    setEditTravelersCount(
+      selectedTrip.travelers_count == null
+        ? ""
+        : String(selectedTrip.travelers_count),
+    );
+    setEditTransportPreference(selectedTrip.transport_preference ?? "");
+    setEditAccommodationPreference(
+      selectedTrip.accommodation_preference ?? "",
+    );
+    setEditPreferences((selectedTrip.preferences ?? []).join(", "));
   }
 
   
@@ -278,12 +337,13 @@ function App() {
       const groupedDays = new Map<number, {
         day: number;
         date: string | null;
-        activities: {
-          time: string | null;
-          title: string;
-          description: string;
-          location: string | null;
-        }[];
+        // activities: {
+        //   time: string | null;
+        //   title: string;
+        //   description: string;
+        //   location: string | null;
+        // }[];
+        activities: SavedItineraryActivity[];
       }>();
 
       for (const item of savedItems) {
@@ -517,17 +577,60 @@ function App() {
       setError("Duration must be a positive whole number.");
       return;
     }
+    const budgetAmount = editBudgetAmount.trim()
+      ? Number(editBudgetAmount)
+      : null;
+
+    if (
+      budgetAmount !== null &&
+      (!Number.isFinite(budgetAmount) || budgetAmount < 0)
+    ) {
+      setError("Budget must be a valid non-negative number.");
+      return;
+    }
+
+    const travelersCount = editTravelersCount.trim()
+      ? Number(editTravelersCount)
+      : null;
+
+    if (
+      travelersCount !== null &&
+      (!Number.isInteger(travelersCount) || travelersCount <= 0)
+    ) {
+      setError("Number of travelers must be a positive whole number.");
+      return;
+    }
+
+    if (editStartDate && editEndDate && editEndDate < editStartDate) {
+      setError("End date cannot be before start date.");
+      return;
+    }
 
     setDetailsSaving(true);
     setError("");
 
     try {
+      console.log("Trip being updated:", trip);
+      console.log("Trip ID being sent:", getTripId(trip));
       const updated = await updateTrip(getTripId(trip), {
         title: editTitle.trim() || null,
         origin: editOrigin.trim() || null,
         destination: editDestination.trim() || null,
         duration_days: duration,
         description: editDescription.trim() || null,
+
+        start_date: editStartDate || null,
+        end_date: editEndDate || null,
+        date_flexibility: editDateFlexibility || null,
+        budget_amount: budgetAmount,
+        budget_currency: editBudgetCurrency,
+        travelers_count: travelersCount,
+        transport_preference: editTransportPreference || null,
+        accommodation_preference: editAccommodationPreference || null,
+        preferences: editPreferences
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean),
       });
 
       setTrip(updated);
@@ -981,6 +1084,20 @@ function App() {
                                   {activity.time && <span className="activity-time">{activity.time}</span>}
                                   {activity.description && <p>{activity.description}</p>}
                                   {activity.location && <span className="activity-location">⌖ {activity.location}</span>}
+                                  {activity.actions && activity.actions.length > 0 && (
+                                    <div className="activity-actions">
+                                      {activity.actions.map((action) => (
+                                        <a
+                                          key={`${action.label}-${action.url}`}
+                                          href={action.url}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                        >
+                                          {action.label}
+                                        </a>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                             ))}
@@ -1052,6 +1169,120 @@ function App() {
                       onChange={(event) => setEditDuration(event.target.value)}
                       placeholder="Number of days"
                     />
+                  </label>
+
+                  <label>
+                    Start date
+                    <input
+                      type="date"
+                      value={editStartDate}
+                      max={editEndDate || undefined}
+                      onChange={(event) => setEditStartDate(event.target.value)}
+                    />
+                  </label>
+
+                  <label>
+                    End date
+                    <input
+                      type="date"
+                      value={editEndDate}
+                      min={editStartDate || undefined}
+                      onChange={(event) => setEditEndDate(event.target.value)}
+                    />
+                  </label>
+
+                  <label>
+                    Date flexibility
+                    <select
+                      value={editDateFlexibility}
+                      onChange={(event) => setEditDateFlexibility(event.target.value)}
+                    >
+                      <option value="">Not specified</option>
+                      <option value="fixed">Fixed dates</option>
+                      <option value="flexible">Flexible dates</option>
+                      <option value="approximate">Approximate dates</option>
+                    </select>
+                  </label>
+
+                  <label>
+                    Total budget
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={editBudgetAmount}
+                      onChange={(event) => setEditBudgetAmount(event.target.value)}
+                      placeholder="Total trip budget"
+                    />
+                  </label>
+
+                  <label>
+                    Currency
+                    <select
+                      value={editBudgetCurrency}
+                      onChange={(event) => setEditBudgetCurrency(event.target.value)}
+                    >
+                      <option value="INR">INR — Indian Rupee</option>
+                      <option value="USD">USD — US Dollar</option>
+                      <option value="EUR">EUR — Euro</option>
+                      <option value="GBP">GBP — British Pound</option>
+                    </select>
+                  </label>
+
+                  <label>
+                    Number of travelers
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={editTravelersCount}
+                      onChange={(event) => setEditTravelersCount(event.target.value)}
+                      placeholder="Number of people"
+                    />
+                  </label>
+
+                  <label>
+                    Transport preference
+                    <select
+                      value={editTransportPreference}
+                      onChange={(event) => setEditTransportPreference(event.target.value)}
+                    >
+                      <option value="">Not specified</option>
+                      <option value="flight">Flight</option>
+                      <option value="train">Train</option>
+                      <option value="bus">Bus</option>
+                      <option value="car">Car</option>
+                      <option value="self-drive">Self-drive</option>
+                      <option value="mixed">Mixed transport</option>
+                    </select>
+                  </label>
+
+                  <label>
+                    Accommodation preference
+                    <select
+                      value={editAccommodationPreference}
+                      onChange={(event) =>
+                        setEditAccommodationPreference(event.target.value)
+                      }
+                    >
+                      <option value="">Not specified</option>
+                      <option value="budget">Budget stay</option>
+                      <option value="comfortable">Comfortable hotel</option>
+                      <option value="luxury">Luxury hotel</option>
+                      <option value="hostel">Hostel</option>
+                      <option value="resort">Resort</option>
+                      <option value="homestay">Homestay</option>
+                    </select>
+                  </label>
+
+                  <label className="full-width-field">
+                    Interests and preferences
+                    <input
+                      value={editPreferences}
+                      onChange={(event) => setEditPreferences(event.target.value)}
+                      placeholder="Beaches, nightlife, food, sightseeing"
+                    />
+                    <small>Separate interests with commas.</small>
                   </label>
 
                   <label className="full-width-field">

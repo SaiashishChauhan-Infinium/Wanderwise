@@ -9,17 +9,57 @@ export type CreateTripRequest = {
   destination?: string | null;
   duration_days?: number | null;
   description?: string | null;
+
+  start_date?: string | null;
+  end_date?: string | null;
+  date_flexibility?: string | null;
+
+  budget_amount?: number | null;
+  budget_currency?: string;
+  travelers_count?: number | null;
+  transport_preference?: string | null;
+  accommodation_preference?: string | null;
+
+  preferences?: string[];
 };
 
-export type UpdateTripRequest = Partial<CreateTripRequest>;
-
-export type Trip = CreateTripRequest & {
+export type Trip = {
   id: string;
+  title: string | null;
+  origin: string | null;
+  destination: string | null;
+  duration_days: number | null;
+  description: string | null;
+
+  start_date: string | null;
+  end_date: string | null;
+  date_flexibility: string | null;
+
+  budget_amount: number | null;
+  budget_currency: string;
+
+  travelers_count: number | null;
+  transport_preference: string | null;
+  accommodation_preference: string | null;
+
+  preferences: string[];
+
+  created_at?: string;
+  updated_at?: string;
 };
+// export type Trip = CreateTripRequest & {
+//   id: string;
+// };
+export type UpdateTripRequest = Partial<CreateTripRequest>;
 
 export type ClarificationQuestion = {
   question?: string;
   [key: string]: unknown;
+};
+
+export type ActivityAction = {
+  label: string;
+  url: string;
 };
 
 export type Activity = {
@@ -27,6 +67,7 @@ export type Activity = {
   title: string;
   description?: string | null;
   location?: string | null;
+  actions?: ActivityAction[];
 };
 
 export type ItineraryDay = {
@@ -163,17 +204,30 @@ export function createTrip(
   });
 }
 
-export function updateTrip(
+export async function updateTrip(
   tripId: string,
-  data: UpdateTripRequest,
+  data: UpdateTripRequest
 ): Promise<Trip> {
-  return request<Trip>(
-    `/api/v1/trips/${encodeURIComponent(tripId)}`,
+  const token = sessionStorage.getItem("wanderwise_access_token");
+
+  const response = await fetch(
+    `http://127.0.0.1:8000/api/v1/trips/${tripId}`,
     {
       method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify(data),
-    },
+    }
   );
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw new Error(error?.detail ?? "Unable to update trip.");
+  }
+
+  return response.json();
 }
 
 export async function deleteTrip(tripId: string): Promise<void> {
